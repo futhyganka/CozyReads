@@ -34,6 +34,48 @@ const AUTO_SLIDE_MS = 5500;
 const isSliderPaused = ref(false);
 let slideTimer = null;
 
+// Quản lý tỷ lệ khung hình & scale của Slider (Aspect Ratio Scaler)
+// Đảm bảo slider hoạt động như một bức ảnh có tỉ lệ width/height cố định, height tự fix theo width
+const heroSliderRef = ref(null);
+const sliderScale = ref(1);
+const SLIDER_BASE_WIDTH = 1200;
+const SLIDER_BASE_HEIGHT = 440;
+let sliderResizeObserver = null;
+
+function updateSliderScale() {
+    if (!heroSliderRef.value) return;
+    const containerWidth = heroSliderRef.value.clientWidth;
+    if (containerWidth > 0) {
+        sliderScale.value = containerWidth / SLIDER_BASE_WIDTH;
+    }
+}
+
+const heroSliderCanvasStyle = computed(() => ({
+    transform: `scale(${sliderScale.value})`,
+    transformOrigin: '0 0',
+}));
+
+// Hỗ trợ vuốt chạm chuyển slide trên thiết bị cảm ứng
+let touchStartX = 0;
+function handleTouchStart(e) {
+    if (e.touches && e.touches.length > 0) {
+        touchStartX = e.touches[0].clientX;
+    }
+}
+function handleTouchEnd(e) {
+    if (e.changedTouches && e.changedTouches.length > 0) {
+        const touchEndX = e.changedTouches[0].clientX;
+        const diffX = touchEndX - touchStartX;
+        if (Math.abs(diffX) > 40) {
+            if (diffX < 0) {
+                nextSlide();
+            } else {
+                prevSlide();
+            }
+        }
+    }
+}
+
 const slideTabs = [
     {
         index: 0,
@@ -253,10 +295,26 @@ onMounted(() => {
     startSlideTimer();
     loadFilterData();
     loadRecommendations();
+
+    updateSliderScale();
+    if (typeof ResizeObserver !== 'undefined' && heroSliderRef.value) {
+        sliderResizeObserver = new ResizeObserver(() => {
+            updateSliderScale();
+        });
+        sliderResizeObserver.observe(heroSliderRef.value);
+    } else {
+        window.addEventListener('resize', updateSliderScale);
+    }
 });
 
 onUnmounted(() => {
     stopSlideTimer();
+    if (sliderResizeObserver) {
+        sliderResizeObserver.disconnect();
+        sliderResizeObserver = null;
+    } else {
+        window.removeEventListener('resize', updateSliderScale);
+    }
 });
 </script>
 
@@ -264,31 +322,36 @@ onUnmounted(() => {
     <div class="cr-container cr-page">
         <!-- =============================================================== -->
         <!-- 1. HERO SLIDER 3 TRANG (TỰ ĐỘNG LƯỚT NGANG & 3 DẤU TRÒN)         -->
+        <!-- Tỉ lệ khung hình cố định (Aspect Ratio Scaler), Height theo Width -->
         <!-- =============================================================== -->
         <section
+            ref="heroSliderRef"
             class="cr-hero-slider cr-section"
             @mouseenter="isSliderPaused = true"
             @mouseleave="isSliderPaused = false"
+            @touchstart.passive="handleTouchStart"
+            @touchend.passive="handleTouchEnd"
         >
-            <!-- Nút điều hướng Trái / Phải -->
-            <button
-                type="button"
-                class="cr-slider-arrow cr-slider-arrow-prev"
-                aria-label="Trang trước"
-                @click="prevSlide"
-            >
-                <i class="pi pi-chevron-left"></i>
-            </button>
-            <button
-                type="button"
-                class="cr-slider-arrow cr-slider-arrow-next"
-                aria-label="Trang tiếp"
-                @click="nextSlide"
-            >
-                <i class="pi pi-chevron-right"></i>
-            </button>
+            <div class="cr-hero-slider-canvas" :style="heroSliderCanvasStyle">
+                <!-- Nút điều hướng Trái / Phải -->
+                <button
+                    type="button"
+                    class="cr-slider-arrow cr-slider-arrow-prev"
+                    aria-label="Trang trước"
+                    @click="prevSlide"
+                >
+                    <i class="pi pi-chevron-left"></i>
+                </button>
+                <button
+                    type="button"
+                    class="cr-slider-arrow cr-slider-arrow-next"
+                    aria-label="Trang tiếp"
+                    @click="nextSlide"
+                >
+                    <i class="pi pi-chevron-right"></i>
+                </button>
 
-            <div class="cr-slider-viewport">
+                <div class="cr-slider-viewport">
                 <div class="cr-slider-track" :style="sliderTrackStyle">
                     <!-- TRANG 1: SLOGAN CỦA COZYREADS -->
                     <div
@@ -419,7 +482,7 @@ onUnmounted(() => {
                                         class="cr-flex-between cr-items-center"
                                         style="margin-top: 0.5rem"
                                     >
-                                        <span class="cr-muted" style="font-size: 0.8rem">
+                                        <span class="cr-muted" style="font-size: 0.9rem">
                                             Áp dụng đồng nhất cho mọi đối tượng thẻ
                                         </span>
                                     </div>
@@ -442,7 +505,8 @@ onUnmounted(() => {
                     @click="goToSlide(tab.index)"
                 ></button>
             </div>
-        </section>
+        </div>
+    </section>
 
         <!-- =============================================================== -->
         <!-- 2. THANH TÌM KIẾM + BỘ LỌC ẨN                                   -->
@@ -675,10 +739,13 @@ onUnmounted(() => {
 
 <style scoped>
 /* ========================================================================= */
-/* HERO SLIDER 3 TRANG — CARAMEL & SAGE                                      */
+/* HERO SLIDER 3 TRANG — CỐ ĐỊNH TỈ LỆ KHUNG HÌNH (ASPECT RATIO SCALER)      */
 /* ========================================================================= */
 .cr-hero-slider {
     position: relative;
+    width: 100%;
+    /* Tỉ lệ width/height cố định: height luôn tự động fix theo width như một bức ảnh */
+    aspect-ratio: 1200 / 440;
     background-color: var(--cr-card, #ffffff);
     border: 1px solid var(--cr-border, #e8e2d7);
     border-radius: 16px;
@@ -686,15 +753,34 @@ onUnmounted(() => {
     box-shadow: 0 6px 20px rgba(67, 53, 40, 0.04);
 }
 
+.cr-hero-slider-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1200px;
+    height: 440px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    box-sizing: border-box;
+    will-change: transform;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
 .cr-slider-viewport {
     width: 100%;
     overflow: hidden;
+    flex: 1;
+    display: flex;
+    align-items: center;
 }
 
 .cr-slider-track {
     display: flex;
     flex-wrap: nowrap;
     width: 100%;
+    height: 100%;
     transition: transform 0.45s ease-in-out;
     will-change: transform;
 }
@@ -704,8 +790,8 @@ onUnmounted(() => {
     width: 100%;
     min-width: 100%;
     max-width: 100%;
-    min-height: 310px;
-    padding: 2rem 3.75rem 1.25rem;
+    height: 100%;
+    padding: 2rem 3.75rem 0.85rem;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -739,27 +825,28 @@ onUnmounted(() => {
 }
 
 .cr-slide-slogan .cr-slide-desc {
-    max-width: 680px;
-    font-size: 1rem;
+    max-width: 720px;
+    font-size: 1.12rem;
+    line-height: 1.65;
 }
 
 .cr-slogan-quote {
-    margin-top: 0.25rem;
-    padding: 0.75rem 1.35rem;
+    margin-top: 0.35rem;
+    padding: 0.85rem 1.5rem;
     background-color: #fdfcfa;
     border: 1px solid var(--cr-border, #e8e2d7);
     border-left: 4px solid var(--cr-primary, #a65c25);
     border-radius: 10px;
     font-style: italic;
     color: var(--cr-text, #433528);
-    font-size: 0.925rem;
+    font-size: 1.05rem;
     line-height: 1.55;
     width: fit-content;
     max-width: 100%;
 }
 
 .cr-slide-heading {
-    font-size: 1.95rem;
+    font-size: 2.25rem;
     font-weight: 800;
     line-height: 1.3;
     color: var(--cr-text, #433528);
@@ -767,11 +854,11 @@ onUnmounted(() => {
 }
 
 .cr-slide-heading-md {
-    font-size: 1.65rem;
+    font-size: 1.9rem;
     font-weight: 800;
     line-height: 1.3;
     color: var(--cr-text, #433528);
-    margin: 0 0 0.35rem;
+    margin: 0 0 0.45rem;
 }
 
 .cr-highlight-text {
@@ -780,15 +867,15 @@ onUnmounted(() => {
 
 .cr-slide-desc {
     color: var(--cr-text-muted, #75685b);
-    font-size: 0.95rem;
+    font-size: 1.05rem;
     line-height: 1.6;
     margin: 0;
 }
 
 .cr-slide-header-center {
     text-align: center;
-    max-width: 720px;
-    margin: 0 auto 1.25rem;
+    max-width: 760px;
+    margin: 0 auto 1.35rem;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -796,7 +883,7 @@ onUnmounted(() => {
 
 .cr-slide-desc-center {
     color: var(--cr-text-muted, #75685b);
-    font-size: 0.925rem;
+    font-size: 1.05rem;
     margin: 0;
 }
 
@@ -815,32 +902,32 @@ onUnmounted(() => {
     padding: 1.15rem 1.2rem;
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
+    gap: 0.5rem;
 }
 
 .cr-step-number {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 26px;
+    width: 36px;
+    height: 28px;
     border-radius: 6px;
     background-color: rgba(166, 92, 37, 0.12);
     color: var(--cr-primary, #a65c25);
-    font-size: 0.825rem;
+    font-size: 0.92rem;
     font-weight: 800;
     line-height: 1;
 }
 
 .cr-step-card h3 {
-    font-size: 1rem;
+    font-size: 1.12rem;
     font-weight: 700;
     color: var(--cr-text, #433528);
     margin: 0.1rem 0 0;
 }
 
 .cr-step-card p {
-    font-size: 0.86rem;
+    font-size: 0.95rem;
     color: var(--cr-text-muted, #75685b);
     line-height: 1.55;
     margin: 0;
@@ -850,7 +937,7 @@ onUnmounted(() => {
 .cr-points-rules {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.55rem;
 }
 
 .cr-rule-pill {
@@ -860,12 +947,13 @@ onUnmounted(() => {
     background-color: #fdfcfa;
     border: 1px solid var(--cr-border, #e8e2d7);
     border-radius: 10px;
-    padding: 0.6rem 0.9rem;
-    font-size: 0.86rem;
+    padding: 0.65rem 0.95rem;
+    font-size: 0.96rem;
 }
 
 .cr-rule-pill strong {
-    min-width: 120px;
+    min-width: 130px;
+    font-size: 1.05rem;
     font-weight: 800;
     flex-shrink: 0;
 }
@@ -885,12 +973,12 @@ onUnmounted(() => {
     padding: 1.15rem 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: 0.55rem;
 }
 
 .cr-tier-board-title {
     font-weight: 800;
-    font-size: 0.95rem;
+    font-size: 1.08rem;
     color: var(--cr-text, #433528);
     padding-bottom: 0.4rem;
     border-bottom: 1px dashed var(--cr-border, #e8e2d7);
@@ -908,11 +996,12 @@ onUnmounted(() => {
     justify-content: space-between;
     padding: 0.5rem 0.85rem;
     border-radius: 8px;
-    font-size: 0.875rem;
+    font-size: 0.96rem;
 }
 
 .cr-tier-range {
     font-weight: 700;
+    font-size: 1rem;
 }
 
 .cr-tier-row.tier-high {
@@ -940,8 +1029,9 @@ onUnmounted(() => {
     position: absolute;
     top: 46%;
     transform: translateY(-50%);
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
+    font-size: 1.15rem;
     border-radius: 50%;
     border: 1px solid var(--cr-border, #e8e2d7);
     background: var(--cr-card, #ffffff);
@@ -974,12 +1064,12 @@ onUnmounted(() => {
     align-items: center;
     justify-content: center;
     gap: 0.55rem;
-    padding: 0.35rem 0 1.1rem;
+    padding: 0.25rem 0 0.85rem;
 }
 
 .cr-slider-dot {
-    width: 10px;
-    height: 10px;
+    width: 11px;
+    height: 11px;
     border-radius: 50%;
     border: none;
     padding: 0;
@@ -1247,29 +1337,14 @@ onUnmounted(() => {
     color: #ffffff;
 }
 
-@media (max-width: 992px) {
-    .cr-slide {
-        padding: 1.75rem 2.75rem 1rem;
-    }
-    .cr-slide-grid {
-        grid-template-columns: 1fr;
-        gap: 1.25rem;
-    }
-    .cr-process-steps {
-        grid-template-columns: 1fr;
+@media (max-width: 768px) {
+    /* Ẩn các nút mũi tên điều hướng trên màn hình mobile/tablet để không che chữ */
+    .cr-slider-arrow {
+        display: none !important;
     }
 }
 
 @media (max-width: 640px) {
-    .cr-slide {
-        padding: 1.5rem 1.25rem 1rem;
-    }
-    .cr-slider-arrow {
-        display: none;
-    }
-    .cr-slide-heading {
-        font-size: 1.5rem;
-    }
     .cr-pill-select {
         max-width: 100%;
     }

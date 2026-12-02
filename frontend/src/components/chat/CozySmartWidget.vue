@@ -22,6 +22,7 @@ const DEFAULT_WELCOME_MESSAGE = {
     text: 'Xin chào! Mình là trợ lý thư viện CozySmart. Bạn cần hỗ trợ gì nè? 😊',
     timestamp: new Date(),
     books: [],
+    actions: [],
 };
 
 // Quản lý lịch sử tin nhắn trong phiên (không mất khi đóng/mở lại)
@@ -76,12 +77,15 @@ async function handleSendMessage(customText = null) {
             history,
         });
 
+        const actions = Array.isArray(res.actions) ? res.actions : [];
+
         messages.value.push({
             id: 'bot_' + Date.now(),
             sender: 'bot',
             text: res.reply || 'Cảm ơn bạn! Nếu cần tìm thêm sách, cứ nhắn cho mình nhé.',
             timestamp: new Date(),
             books: Array.isArray(res.books) ? res.books : [],
+            actions,
         });
     } catch (err) {
         let errorMsg = 'Rất tiếc, CozySmart gặp sự cố kết nối trong giây lát. Bạn vui lòng thử lại sau nhé!';
@@ -98,11 +102,17 @@ async function handleSendMessage(customText = null) {
             timestamp: new Date(),
             isError: true,
             books: [],
+            actions: [],
         });
     } finally {
         loading.value = false;
         scrollToBottom();
     }
+}
+
+function handleNavigate(url) {
+    if (!url) return;
+    router.push(url);
 }
 
 function handleViewBook(book) {
@@ -194,6 +204,22 @@ watch(
                             :class="{ 'is-error': msg.isError }"
                             v-html="formatMessageText(msg.text)"
                         ></div>
+
+                        <!-- Quick Action Navigation Buttons (Chính sách, Liên hệ, Góp ý...) -->
+                        <div v-if="msg.actions && msg.actions.length > 0" class="cr-msg-actions">
+                            <button
+                                v-for="(action, aIdx) in msg.actions"
+                                :key="aIdx"
+                                type="button"
+                                class="cr-msg-action-btn"
+                                :title="`Chuyển đến ${action.label}`"
+                                @click="handleNavigate(action.url)"
+                            >
+                                <i v-if="action.icon" :class="action.icon"></i>
+                                <span>{{ action.label }}</span>
+                                <i class="pi pi-arrow-up-right cr-action-arrow"></i>
+                            </button>
+                        </div>
 
                         <!-- Mini Books Carousel / Cards -->
                         <div v-if="msg.books && msg.books.length > 0" class="cr-mini-books-list">
@@ -476,6 +502,50 @@ watch(
     background: #ffebee;
     color: #c62828;
     border-color: #ffcdd2;
+}
+
+/* Quick Action Navigation Buttons */
+.cr-msg-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.cr-msg-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    background: #f1f8e9;
+    color: var(--cr-primary, #2e7d32);
+    border: 1px solid #c8e6c9;
+    border-radius: 20px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    text-decoration: none;
+    line-height: 1.25;
+}
+
+.cr-msg-action-btn:hover {
+    background: var(--cr-primary, #2e7d32);
+    color: #ffffff;
+    border-color: var(--cr-primary, #2e7d32);
+    box-shadow: 0 3px 8px rgba(46, 125, 50, 0.25);
+    transform: translateY(-1px);
+}
+
+.cr-action-arrow {
+    font-size: 0.725rem;
+    opacity: 0.85;
+    transition: transform 0.2s ease;
+}
+
+.cr-msg-action-btn:hover .cr-action-arrow {
+    transform: translate(1px, -1px);
+    opacity: 1;
 }
 
 /* Mini Book Cards */
