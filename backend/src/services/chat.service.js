@@ -1,9 +1,21 @@
-const { Sach, TheoDoiMuonSach, KyThanhToan, DocGia } = require('../models');
+const { Sach, TheoDoiMuonSach, KyThanhToan, DocGia, TacGia, DanhMuc } = require('../models');
 const GoiYService = require('./goiy.service');
 const config = require('../config');
 const { ROLES } = require('../constants/permissions');
 const BUSINESS_RULES = require('../constants/business-rules');
 const { TRANG_THAI_MUON } = BUSINESS_RULES;
+
+// Thứ tự model Gemini ưu tiên:
+// - gemini-3.5-flash & gemini-3-flash-preview: phản hồi rất nhanh (~1-2s), 5 RPM mỗi model trên Free Tier
+// - gemini-3.1-flash-lite: dự phòng quota cao (15 RPM), tự động luân chuyển khi 2 model chính chạm giới hạn
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
+const GEMINI_TIMEOUT_MS = 15000;
+const MODEL_COOLDOWN_MS = 45000;
+const modelCooldownUntil = new Map();
+
+function escapeRegex(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 // Khởi tạo Google Gen AI SDK nếu có API key (dùng v1beta endpoint)
 let aiClient = null;
@@ -33,42 +45,52 @@ class ChatService {
         }
 
         const cleanKeyword = tuKhoa.trim();
-        const regex = new RegExp(cleanKeyword, 'i');
+        const safeRegex = new RegExp(escapeRegex(cleanKeyword), 'i');
+        const maxLimit = Number(limit) || 5;
 
         const sachs = await Sach.find({
             soQuyen: { $gt: 0 },
-            $or: [{ tenSach: regex }, { moTa: regex }, { maSach: regex }],
+            $or: [{ tenSach: safeRegex }, { moTa: safeRegex }, { maSach: safeRegex }],
         })
             .populate('tacGia', 'tenTg maTG quocTich')
             .populate('danhMuc', 'tenDm maDM')
             .populate('maNXB', 'tenNxb')
-            .limit(Number(limit) || 5)
+            .limit(maxLimit)
             .lean();
 
         if (sachs.length === 0) {
-            // Thử tìm theo tên tác giả hoặc danh mục nếu tìm trực tiếp chưa có
-            const altSachs = await Sach.find({ soQuyen: { $gt: 0 } })
-                .populate({
-                    path: 'tacGia',
-                    match: { tenTg: regex },
-                    select: 'tenTg',
-                })
-                .populate({
-                    path: 'danhMuc',
-                    match: { tenDm: regex },
-                    select: 'tenDm',
-                })
-                .populate('maNXB', 'tenNxb')
-                .limit(10)
-                .lean();
+            // Tìm trực tiếp theo tên tác giả hoặc danh mục trên toàn bộ kho sách
+            const [matchingAuthors, matchingCategories] = await Promise.all([
+                TacGia.find({ tenTg: safeRegex }).select('_id').lean(),
+                DanhMuc.find({ tenDm: safeRegex }).select('_id').lean(),
+            ]);
 
-            const filtered = altSachs.filter((s) => s.tacGia || s.danhMuc).slice(0, Number(limit) || 5);
-            if (filtered.length > 0) {
-                return {
-                    thanhCong: true,
-                    tongSo: filtered.length,
-                    sachs: filtered.map(this.chuanHoaSachOutput),
-                };
+            const orConditions = [];
+            if (matchingAuthors.length > 0) {
+                orConditions.push({ tacGia: { $in: matchingAuthors.map((a) => a._id) } });
+            }
+            if (matchingCategories.length > 0) {
+                orConditions.push({ danhMuc: { $in: matchingCategories.map((c) => c._id) } });
+            }
+
+            if (orConditions.length > 0) {
+                const altSachs = await Sach.find({
+                    soQuyen: { $gt: 0 },
+                    $or: orConditions,
+                })
+                    .populate('tacGia', 'tenTg maTG quocTich')
+                    .populate('danhMuc', 'tenDm maDM')
+                    .populate('maNXB', 'tenNxb')
+                    .limit(maxLimit)
+                    .lean();
+
+                if (altSachs.length > 0) {
+                    return {
+                        thanhCong: true,
+                        tongSo: altSachs.length,
+                        sachs: altSachs.map(this.chuanHoaSachOutput),
+                    };
+                }
             }
 
             return {
@@ -753,19 +775,23 @@ class ChatService {
         }
 
         // NẾU CÓ GEMINI API KEY VÀ SDK SẴN SÀNG -> CHẠY GEMINI VỚI FUNCTION CALLING
-        let ketQua;
+        let ketQua = null;
         if (aiClient && config.gemini && config.gemini.apiKey) {
+            let timeoutId = null;
             try {
-                // Áp dụng Timeout 8.5s cho Gemini: Nếu Google Cloud bị trễ mạng > 8.5s, tự động fallback sang Smart Engine cục bộ
+                // Áp dụng Timeout 15s (và dọn timer sạch sau khi xong)
                 const geminiCall = this.xuLyVoiGemini({
                     cleanMessage,
                     history,
                     docGiaId,
                     userInfo,
                 });
-                const timeoutLimit = new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('Gemini API timeout (8500ms)')), 8500)
-                );
+                const timeoutLimit = new Promise((_, reject) => {
+                    timeoutId = setTimeout(
+                        () => reject(new Error(`Gemini API timeout (${GEMINI_TIMEOUT_MS}ms)`)),
+                        GEMINI_TIMEOUT_MS,
+                    );
+                });
                 ketQua = await Promise.race([geminiCall, timeoutLimit]);
             } catch (err) {
                 console.warn('[CozySmart] Gemini API quá hạn hoặc lỗi, fallback sang Smart Engine:', err.message);
@@ -774,6 +800,8 @@ class ChatService {
                     docGiaId,
                     userInfo,
                 });
+            } finally {
+                if (timeoutId) clearTimeout(timeoutId);
             }
         } else {
             // CHẠY LOCAL SMART ENGINE (ĐỘ TIN CẬY 100%, PHẢN HỒI NGAY LẬP TỨC)
@@ -956,10 +984,11 @@ Người dùng hiện tại: ${
                 : 'Khách vãng lai (chưa đăng nhập).'
         }`;
 
-        // Định dạng lịch sử hội thoại nhiều lượt cho Gemini SDK
-        let formattedHistory = [];
+        // Chuẩn hóa lịch sử hội thoại nhiều lượt cho Gemini SDK:
+        // Bắt buộc bắt đầu bằng 'user', xen kẽ 'user' <-> 'model', và kết thúc bằng 'model'
+        const formattedHistory = [];
         if (Array.isArray(history) && history.length > 0) {
-            formattedHistory = history
+            const rawList = history
                 .filter((h) => h && h.content && typeof h.content === 'string' && h.content.trim())
                 .filter(
                     (h, idx) =>
@@ -971,71 +1000,123 @@ Người dùng hiện tại: ${
                 )
                 .map((h) => ({
                     role: h.role === 'assistant' || h.role === 'model' ? 'model' : 'user',
-                    parts: [{ text: h.content.trim() }],
+                    text: h.content.trim(),
                 }));
-        }
 
-        const chat = aiClient.chats.create({
-            model: 'gemini-flash-lite-latest',
-            history: formattedHistory,
-            config: {
-                systemInstruction,
-                tools,
-            },
-        });
-
-        const initialRes = await chat.sendMessage({ message: cleanMessage });
-
-        let returnedBooks = [];
-
-        // Nếu Gemini yêu cầu gọi Function (Tool Calling)
-        if (initialRes.functionCalls && initialRes.functionCalls.length > 0) {
-            const call = initialRes.functionCalls[0];
-            let toolOutput = null;
-
-            if (call.name === 'timKiemSach') {
-                const keyword = call.args?.tuKhoa || cleanMessage;
-                const res = await this.toolTimKiemSach({ tuKhoa: keyword, limit: 4 });
-                toolOutput = res;
-                returnedBooks = res.sachs || [];
-            } else if (call.name === 'goiYSachKNN') {
-                const res = await this.toolGoiYSachKNN({ docGiaId, limit: 4 });
-                toolOutput = res;
-                returnedBooks = res.sachs || [];
-            } else if (call.name === 'traCuuQuyDinhThuVien') {
-                toolOutput = this.toolTraCuuQuyDinhThuVien();
-            } else if (call.name === 'traCuuSachDangMuon') {
-                const res = await this.toolTraCuuSachDangMuon({ docGiaId });
-                toolOutput = res;
-                returnedBooks = res.danhSach || [];
-            } else if (call.name === 'traCuuKhoanPhi') {
-                const trangThai = call.args?.trangThai || 'all';
-                toolOutput = await this.toolTraCuuKhoanPhi({ docGiaId, trangThai });
+            for (const item of rawList) {
+                if (formattedHistory.length === 0 && item.role !== 'user') {
+                    continue;
+                }
+                const prev = formattedHistory[formattedHistory.length - 1];
+                if (prev && prev.role === item.role) {
+                    prev.parts[0].text += `\n${item.text}`;
+                } else {
+                    formattedHistory.push({
+                        role: item.role,
+                        parts: [{ text: item.text }],
+                    });
+                }
             }
 
-            // Gửi dữ liệu thực tế từ MongoDB lại cho Gemini để sinh phản hồi tự nhiên
-            const finalRes = await chat.sendMessage({
-                message: [
-                    {
-                        functionResponse: {
-                            name: call.name,
-                            response: { output: toolOutput },
-                            id: call.id,
-                        },
-                    },
-                ],
-            });
-
-            return {
-                reply: finalRes.text ? finalRes.text.trim() : 'Dạ mình đã kiểm tra dữ liệu cho bạn rồi nhé!',
-                books: returnedBooks,
-            };
+            if (formattedHistory.length > 0 && formattedHistory[formattedHistory.length - 1].role === 'user') {
+                formattedHistory.pop();
+            }
         }
 
-        return {
-            reply: initialRes.text ? initialRes.text.trim() : 'CozySmart có thể giúp gì cho bạn về thư viện CozyReads?',
-            books: [],
-        };
+        const now = Date.now();
+        let lastError = null;
+        for (const modelName of GEMINI_MODELS) {
+            const cooldownEnd = modelCooldownUntil.get(modelName) || 0;
+            if (cooldownEnd > now) {
+                continue;
+            }
+            try {
+                const chat = aiClient.chats.create({
+                    model: modelName,
+                    history: formattedHistory,
+                    config: {
+                        systemInstruction,
+                        tools,
+                        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+                    },
+                });
+
+                const initialRes = await chat.sendMessage({ message: cleanMessage });
+
+                let returnedBooks = [];
+
+                // Nếu Gemini yêu cầu gọi Function (Tool Calling) — hỗ trợ cả 1 hoặc nhiều tool cùng lúc
+                if (initialRes.functionCalls && initialRes.functionCalls.length > 0) {
+                    const functionResponses = [];
+
+                    for (const call of initialRes.functionCalls) {
+                        let toolOutput = null;
+
+                        if (call.name === 'timKiemSach') {
+                            const keyword = call.args?.tuKhoa || cleanMessage;
+                            const res = await this.toolTimKiemSach({ tuKhoa: keyword, limit: 4 });
+                            toolOutput = res;
+                            if (res.sachs && res.sachs.length > 0) {
+                                returnedBooks = returnedBooks.concat(res.sachs);
+                            }
+                        } else if (call.name === 'goiYSachKNN') {
+                            const res = await this.toolGoiYSachKNN({ docGiaId, limit: 4 });
+                            toolOutput = res;
+                            if (res.sachs && res.sachs.length > 0) {
+                                returnedBooks = returnedBooks.concat(res.sachs);
+                            }
+                        } else if (call.name === 'traCuuQuyDinhThuVien') {
+                            toolOutput = this.toolTraCuuQuyDinhThuVien();
+                        } else if (call.name === 'traCuuSachDangMuon') {
+                            const res = await this.toolTraCuuSachDangMuon({ docGiaId });
+                            toolOutput = res;
+                            if (res.danhSach && res.danhSach.length > 0) {
+                                returnedBooks = returnedBooks.concat(res.danhSach);
+                            }
+                        } else if (call.name === 'traCuuKhoanPhi') {
+                            const trangThai = call.args?.trangThai || 'all';
+                            toolOutput = await this.toolTraCuuKhoanPhi({ docGiaId, trangThai });
+                        } else {
+                            toolOutput = { thanhCong: false, thongBao: 'Tool không được hỗ trợ.' };
+                        }
+
+                        functionResponses.push({
+                            functionResponse: {
+                                name: call.name,
+                                response: { output: toolOutput },
+                                id: call.id,
+                            },
+                        });
+                    }
+
+                    // Gửi toàn bộ dữ liệu thực tế từ MongoDB lại cho Gemini để sinh phản hồi tự nhiên
+                    const finalRes = await chat.sendMessage({
+                        message: functionResponses,
+                    });
+
+                    return {
+                        reply: finalRes.text ? finalRes.text.trim() : 'Dạ mình đã kiểm tra dữ liệu cho bạn rồi nhé!',
+                        books: returnedBooks,
+                    };
+                }
+
+                return {
+                    reply: initialRes.text ? initialRes.text.trim() : 'CozySmart có thể giúp gì cho bạn về thư viện CozyReads?',
+                    books: [],
+                };
+            } catch (err) {
+                lastError = err;
+                const status = err.status || 'ERR';
+                if (status === 429 || String(err.message || '').includes('RESOURCE_EXHAUSTED')) {
+                    modelCooldownUntil.set(modelName, Date.now() + MODEL_COOLDOWN_MS);
+                    console.warn(`[CozySmart] Model ${modelName} chạm giới hạn 429, tạm nghỉ 45s và chuyển model dự phòng.`);
+                } else {
+                    console.warn(`[CozySmart] Model ${modelName} lỗi (${status}), thử model tiếp theo:`, (err.message || '').slice(0, 160));
+                }
+            }
+        }
+
+        throw lastError || new Error('Không thể kết nối tới các model Gemini.');
     }
 }
 

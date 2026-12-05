@@ -13,6 +13,7 @@ const MuonTraService = require('../src/services/muontra.service');
 const ThanhToanService = require('../src/services/thanhtoan.service');
 const DocGiaService = require('../src/services/docgia.service');
 const AuthService = require('../src/services/auth.service');
+const MailService = require('../src/services/mail.service');
 const {
     TRANG_THAI_MUON,
     TRANG_THAI_THANH_TOAN,
@@ -183,15 +184,26 @@ async function testThanhToan() {
     assert(updatedTT.anhMinhChung.startsWith('data:image/png;base64,'));
     assert.strictEqual(updatedTT.ghiChu, 'Đã chuyển khoản qua VCB');
 
-    // Case 7: Hủy khoản bồi thường mất sách -> Ghi nhận nhân viên xử lý, ngày xử lý & tự động tạo 1 khoản bồi thường mới
-    console.log('Case 7: Hủy khoản bồi thường mất sách -> Ghi nhận nhân viên, ngày xử lý & tạo khoản bồi thường mới');
+    // Case 7: Hủy khoản bồi thường mất sách -> Ghi nhận nhân viên xử lý, ngày xử lý, gửi mail từ chối & tự động tạo khoản bồi thường mới
+    console.log('Case 7: Hủy khoản bồi thường mất sách -> Ghi nhận nhân viên, ngày xử lý, gửi mail & tạo khoản mới');
     const thoiDiemHuy = new Date();
-    const huyRes = await ThanhToanService.huyThanhToan(
-        ttMatSach2._id,
-        'Chưa nhận được chuyển khoản',
-        nhanVien._id,
-        thoiDiemHuy,
-    );
+    let capturedRejectMail = null;
+    const originalSendRejectMail = MailService.guiEmailTuChoiThanhToan;
+    MailService.guiEmailTuChoiThanhToan = async (toEmail, payload) => {
+        capturedRejectMail = { toEmail, payload };
+        return { accepted: [toEmail] };
+    };
+    let huyRes;
+    try {
+        huyRes = await ThanhToanService.huyThanhToan(
+            ttMatSach2._id,
+            'Chưa nhận được chuyển khoản',
+            nhanVien._id,
+            thoiDiemHuy,
+        );
+    } finally {
+        MailService.guiEmailTuChoiThanhToan = originalSendRejectMail;
+    }
     assert.strictEqual(huyRes.trangThai, TRANG_THAI_THANH_TOAN.DA_HUY);
     assert.strictEqual(huyRes.msnv.toString(), nhanVien._id.toString());
     assert(huyRes.ngayThanhToan !== null && huyRes.ngayThanhToan !== undefined);
@@ -200,6 +212,12 @@ async function testThanhToan() {
     assert.strictEqual(huyRes.khoanMoi.trangThai, TRANG_THAI_THANH_TOAN.CHO_XAC_NHAN);
     assert.strictEqual(huyRes.khoanMoi.soTien, ttMatSach2.soTien);
     assert.strictEqual(huyRes.khoanMoi.maDocGia.toString(), ttMatSach2.maDocGia.toString());
+    assert.strictEqual(huyRes.daGuiEmail, true, 'Phải gửi email thông báo từ chối cho độc giả');
+    assert(capturedRejectMail !== null, 'MailService.guiEmailTuChoiThanhToan phải được gọi');
+    assert.strictEqual(capturedRejectMail.toEmail, docGia.email);
+    assert.strictEqual(capturedRejectMail.payload.maThanhToan, ttMatSach2.maThanhToan);
+    assert.strictEqual(capturedRejectMail.payload.lyDo, 'Chưa nhận được chuyển khoản');
+    assert.strictEqual(capturedRejectMail.payload.maThanhToanMoi, huyRes.khoanMoi.maThanhToan);
 
     console.log('✅ tests/thanhtoan.test.js PASSED ALL CHECKS!');
 }

@@ -1,13 +1,20 @@
+const path = require('path');
+
 const databaseName = 'CozyReads';
 const mongoURI = `mongodb://127.0.0.1:27017/${databaseName}`;
 const port = 3000;
 
-// Hỗ trợ nạp biến môi trường từ .env nếu có process.loadEnvFile (Node 20+)
+// Hỗ trợ nạp biến môi trường từ backend/.env bất kể thư mục làm việc hiện tại (Node 20+)
 if (typeof process.loadEnvFile === 'function') {
+    const envPath = path.resolve(__dirname, '../../.env');
     try {
-        process.loadEnvFile();
+        process.loadEnvFile(envPath);
     } catch {
-        // Bỏ qua nếu file .env không tồn tại
+        try {
+            process.loadEnvFile();
+        } catch {
+            // Bỏ qua nếu file .env không tồn tại
+        }
     }
 }
 

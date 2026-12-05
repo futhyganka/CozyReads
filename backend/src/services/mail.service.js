@@ -246,6 +246,90 @@ class MailService {
 
         return transporter.sendMail(mailOptions);
     }
+
+    /**
+     * Gửi email thông báo từ chối giao dịch thanh toán và yêu cầu độc giả thanh toán lại
+     * Mẫu đơn giản giống email phản hồi liên hệ, đại diện Thư viện CozyReads
+     */
+    static async guiEmailTuChoiThanhToan(
+        email,
+        { hoTen, maThanhToan, loaiThanhToan, soTien, lyDo, maThanhToanMoi = '' },
+    ) {
+        const transporter = this.getTransporter();
+
+        const rawHoTen = (hoTen || 'Độc giả').trim();
+        const rawMaThanhToan = String(maThanhToan || '').trim();
+        const rawLoai =
+            loaiThanhToan === 'phiPhat_matSach'
+                ? 'Bồi thường mất/hỏng sách'
+                : loaiThanhToan === 'phi_giaHan'
+                  ? 'Phí gia hạn thẻ độc giả'
+                  : String(loaiThanhToan || 'Thanh toán thư viện').trim();
+        const rawSoTien = `${Number(soTien || 0).toLocaleString('vi-VN')} VNĐ`;
+        const rawLyDo = String(lyDo || 'Thông tin hoặc minh chứng thanh toán chưa hợp lệ.').trim();
+        const rawMaMoi = String(maThanhToanMoi || '').trim();
+
+        const safeHoTen = this.escapeHtml(rawHoTen);
+        const safeMaThanhToan = this.escapeHtml(rawMaThanhToan);
+        const safeLoai = this.escapeHtml(rawLoai);
+        const safeSoTien = this.escapeHtml(rawSoTien);
+        const safeLyDoHtml = this.escapeHtml(rawLyDo).replace(/\r?\n/g, '<br/>');
+        const safeMaMoi = this.escapeHtml(rawMaMoi);
+
+        const tieuDe = `[CozyReads] Yêu cầu thanh toán lại - Mã GD: ${rawMaThanhToan}`;
+
+        const huongDanText = rawMaMoi
+            ? `Hệ thống đã tạo lại khoản thanh toán mới với mã giao dịch: ${rawMaMoi}. Vui lòng truy cập website CozyReads để thực hiện thanh toán lại và tải lên ảnh minh chứng hợp lệ.`
+            : 'Vui lòng truy cập website CozyReads để tạo yêu cầu và thực hiện thanh toán lại, hoặc đến trực tiếp quầy thư viện để được hỗ trợ.';
+
+        const huongDanHtml = rawMaMoi
+            ? `<p>Hệ thống đã tạo lại khoản thanh toán mới với mã giao dịch: <strong>${safeMaMoi}</strong>. Vui lòng truy cập website CozyReads để thực hiện thanh toán lại và tải lên ảnh minh chứng hợp lệ.</p>`
+            : '<p>Vui lòng truy cập website CozyReads để tạo yêu cầu và thực hiện thanh toán lại, hoặc đến trực tiếp quầy thư viện để được hỗ trợ.</p>';
+
+        const plainText = [
+            `Kính gửi ${rawHoTen},`,
+            '',
+            'Thư viện CozyReads xin thông báo giao dịch thanh toán của bạn chưa thể được xác nhận và đã bị từ chối.',
+            '',
+            `Mã giao dịch: ${rawMaThanhToan}`,
+            `Loại phí: ${rawLoai}`,
+            `Số tiền: ${rawSoTien}`,
+            '',
+            'Lý do từ chối:',
+            rawLyDo,
+            '',
+            huongDanText,
+            '',
+            'Trân trọng,',
+            '',
+            'Thư viện CozyReads',
+        ].join('\n');
+
+        const htmlContent = `
+            <div>
+                <p>Kính gửi ${safeHoTen},</p>
+                <p>Thư viện CozyReads xin thông báo giao dịch thanh toán của bạn chưa thể được xác nhận và đã bị từ chối.</p>
+                <p><strong>Mã giao dịch:</strong> ${safeMaThanhToan}</p>
+                <p><strong>Loại phí:</strong> ${safeLoai}</p>
+                <p><strong>Số tiền:</strong> ${safeSoTien}</p>
+                <p><strong>Lý do từ chối:</strong></p>
+                <p>${safeLyDoHtml}</p>
+                ${huongDanHtml}
+                <p>Trân trọng,</p>
+                <p><strong>Thư viện CozyReads</strong></p>
+            </div>
+        `;
+
+        const mailOptions = {
+            from: `"CozyReads Library" <${config.email.user}>`,
+            to: email,
+            subject: tieuDe,
+            text: plainText,
+            html: htmlContent,
+        };
+
+        return transporter.sendMail(mailOptions);
+    }
 }
 
 module.exports = MailService;

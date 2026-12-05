@@ -140,7 +140,9 @@ class KyThanhToanController {
             );
             res.json({
                 success: true,
-                message: 'Hủy giao dịch thanh toán thành công.',
+                message: ketQua.daGuiEmail
+                    ? 'Đã từ chối giao dịch và gửi email yêu cầu thanh toán lại cho độc giả.'
+                    : 'Hủy giao dịch thanh toán thành công.',
                 data: ketQua,
             });
         } catch (error) {

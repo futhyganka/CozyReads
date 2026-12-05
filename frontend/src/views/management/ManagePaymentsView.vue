@@ -132,16 +132,27 @@ function openRejectDialog() {
 
 async function handleConfirmReject() {
     if (!selectedDetailPayment.value) return;
+    const lyDo = rejectReason.value.trim();
+    if (!lyDo) {
+        toast.add({
+            severity: 'warn',
+            summary: 'Thiếu lý do',
+            detail: 'Vui lòng nhập lý do từ chối để gửi email thông báo cho độc giả.',
+            life: 3500,
+        });
+        return;
+    }
+
     rejecting.value = true;
     try {
         const res = await thanhToanService.huyThanhToan(selectedDetailPayment.value._id, {
-            lyDo: rejectReason.value.trim() || 'Thủ thư từ chối thanh toán',
+            lyDo,
         });
         toast.add({
             severity: 'warn',
             summary: 'Đã từ chối',
             detail: res.message || 'Đã từ chối giao dịch thanh toán.',
-            life: 3500,
+            life: 4000,
         });
         rejectDialogVisible.value = false;
         detailDialogVisible.value = false;
@@ -946,10 +957,12 @@ onMounted(() => {
         <div class="cr-flex-col cr-gap-md">
             <p class="cr-muted" style="margin: 0">
                 Xác nhận từ chối giao dịch
-                <strong>{{ selectedDetailPayment?.maThanhToan }}</strong>? Giao dịch sẽ được chuyển sang trạng thái Đã hủy.
+                <strong>{{ selectedDetailPayment?.maThanhToan }}</strong>? Giao dịch sẽ chuyển sang trạng thái Đã hủy và hệ thống sẽ gửi email yêu cầu độc giả thanh toán lại.
             </p>
             <div class="cr-field">
-                <label class="cr-label">Lý do từ chối</label>
+                <label class="cr-label">
+                    Lý do từ chối <span style="color: var(--cr-primary)">*</span>
+                </label>
                 <InputText
                     v-model="rejectReason"
                     placeholder="VD: Chưa nhận được tiền, sai số tiền, ảnh mờ..."

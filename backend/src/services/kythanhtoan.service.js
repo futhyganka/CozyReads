@@ -316,8 +316,35 @@ class KyThanhToanService {
             }
         }
 
+        // Gửi email thông báo từ chối và yêu cầu độc giả thanh toán lại
+        let daGuiEmail = false;
+        const docGia = await DocGia.findById(thanhToan.maDocGia);
+        if (docGia && docGia.email) {
+            const hoTenDocGia =
+                `${docGia.hoLot || ''} ${docGia.ten || ''}`.trim() || 'Độc giả';
+            try {
+                await MailService.guiEmailTuChoiThanhToan(docGia.email, {
+                    hoTen: hoTenDocGia,
+                    maThanhToan: thanhToan.maThanhToan,
+                    loaiThanhToan: thanhToan.loai,
+                    soTien: thanhToan.soTien,
+                    lyDo:
+                        (lyDo && String(lyDo).trim()) ||
+                        'Thông tin hoặc minh chứng thanh toán chưa hợp lệ.',
+                    maThanhToanMoi: khoanMoi?.maThanhToan || '',
+                });
+                daGuiEmail = true;
+            } catch (mailErr) {
+                console.error(
+                    'Lỗi gửi mail từ chối thanh toán:',
+                    mailErr.message,
+                );
+            }
+        }
+
         const resObj = thanhToan.toObject();
         resObj.khoanMoi = khoanMoi;
+        resObj.daGuiEmail = daGuiEmail;
         return resObj;
     }
 
